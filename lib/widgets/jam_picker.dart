@@ -50,6 +50,7 @@ class _JamSongPickerState extends State<_JamSongPicker> {
   List<Track> _results = [];
   bool _loading = false;
   String? _error;
+  int _searchId = 0;
 
   @override
   void dispose() {
@@ -59,19 +60,27 @@ class _JamSongPickerState extends State<_JamSongPicker> {
 
   Future<void> _search(String q) async {
     q = q.trim();
-    if (q.isEmpty) return;
+    final id = ++_searchId;
+    if (q.isEmpty) {
+      setState(() {
+        _results = [];
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final res = await context.read<ApiService>().search(q);
-      if (!mounted) return;
-      setState(() => _results = res.where((t) => t.playable).toList());
+      final res = await context.read<ApiService>().searchAll(q);
+      if (!mounted || id != _searchId) return;
+      setState(() => _results = res.songs.where((t) => t.playable).toList());
     } catch (e) {
-      if (mounted) setState(() => _error = friendlyError(e));
+      if (mounted && id == _searchId) setState(() => _error = friendlyError(e));
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && id == _searchId) setState(() => _loading = false);
     }
   }
 
@@ -109,6 +118,9 @@ class _JamSongPickerState extends State<_JamSongPicker> {
             autofocus: true,
             textInputAction: TextInputAction.search,
             onSubmitted: _search,
+            onChanged: (q) {
+              if (q.trim().isEmpty) _search(q);
+            },
             decoration: InputDecoration(
               hintText: 'Search songs',
               prefixIcon: const Icon(PhosphorIconsRegular.magnifyingGlass),

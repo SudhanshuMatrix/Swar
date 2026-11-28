@@ -106,8 +106,10 @@ the run page in the Actions tab.
                            (Jam)           Jam sessions, download tracking
 ```
 
-- **Catalog.** Searches, artists, playlists and most songs come from the
-  Saavn catalog through the server.
+- **Catalog.** Android and desktop search JioSaavn and YouTube Music directly
+  on the device, without waiting for the Swar server to start. The server can
+  fill in results when a provider fails. Web search, artist and playlist
+  pages, and catalog playback use the server.
 - **Deep Search.** When a song is not in the catalog, Deep Search looks it up
   with yt-dlp **on your device** (YouTube often blocks servers), while the
   server searches the other music catalogs. The app downloads yt-dlp on first

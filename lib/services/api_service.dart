@@ -361,7 +361,9 @@ class ApiService {
       return _serverCatalog(query, limit);
     }
 
-    final options = _canSearchDirect ? _searchOptions[baseUrl] : null;
+    // The hosted catalog can be searched on the device before startup status
+    // arrives. A cold or unreachable Swar server must not gate native search.
+    final options = _recoveryOptions;
     if (options == null) return _serverFirstCatalog(query, limit);
 
     final direct = await _searchDirect(query, limit, options);
@@ -369,8 +371,12 @@ class ApiService {
 
     final hasResults = _hasCatalogResults(direct.results);
     try {
-      return await _serverCatalog(query, limit,
+      final server = await _serverCatalog(query, limit,
           timeout: hasResults ? _catalogRecoveryTimeout : null);
+      return (
+        results: _mergeCatalogResults(server.results, direct.results, limit),
+        partial: server.partial || !_hasCatalogResults(server.results),
+      );
     } on Exception catch (error) {
       if (!hasResults ||
           AppStatus.instance.maintenance ||
@@ -407,6 +413,30 @@ class ApiService {
       results.songs.isNotEmpty ||
       results.artists.isNotEmpty ||
       results.playlists.isNotEmpty;
+
+  // Providers can succeed on the device and fail on the server, or vice versa.
+  // Keep both sets, preferring the server's metadata for shared identities.
+  static CatalogResults _mergeCatalogResults(
+    CatalogResults server,
+    CatalogResults direct,
+    int limit,
+  ) {
+    List<T> merge<T>(List<T> first, List<T> second, String Function(T) id) {
+      final seen = <String>{};
+      return [...first, ...second]
+          .where((item) => seen.add(id(item)))
+          .take(limit)
+          .toList();
+    }
+
+    return (
+      songs: merge(server.songs, direct.songs, (song) => song.id),
+      artists: rankArtists(
+          merge(server.artists, direct.artists, (artist) => artist.id)),
+      playlists:
+          merge(server.playlists, direct.playlists, (playlist) => playlist.id),
+    );
+  }
 
   bool get _canSearchDirect {
     final retryAt = _retryDirectAt;

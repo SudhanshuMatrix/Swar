@@ -50,9 +50,134 @@ http.Response _providerResponse(http.Request request) {
   });
 }
 
+http.Response _directSearchStatus() => _json({
+      'success': true,
+      'data': {
+        'directSearch': {
+          'version': 1,
+          'saavnMedia': true,
+          'saavnDownloads': false,
+          'youtubeMusic': true,
+        },
+      },
+    });
+
+http.Response _partialProviderResponse(http.Request request) {
+  if (request.url.host == 'music.youtube.com') {
+    return http.Response('upstream error', 503);
+  }
+  final call = request.url.queryParameters['__call'];
+  if (call == 'search.getArtistResults') {
+    return _json({
+      'results': [
+        {'id': 'artist1', 'name': r'KR$NA'}
+      ]
+    });
+  }
+  if (call == 'search.getPlaylistResults') {
+    return _json({
+      'results': [
+        {'id': 'mix1', 'title': 'Direct mix'}
+      ]
+    });
+  }
+  return _providerResponse(request);
+}
+
 void main() {
+  test('native hosted search works before the startup status request',
+      () async {
+    final api = _api((request) async {
+      expect(request.url.host, isNot(_hosted.host));
+      return _providerResponse(request);
+    });
+
+    final song = (await api.searchAll(_query)).songs.single;
+
+    expect(song.id, 'saavn:boomsong');
+    expect(song.artist, r'KR$NA');
+    expect(song.downloadable, isFalse);
+  }, skip: kIsWeb);
+
+  for (final partial in [false, true]) {
+    test(
+        'empty server recovery preserves successful direct categories '
+        '(partial: $partial)', () async {
+      var serverSearches = 0;
+      final api = _api((request) async {
+        if (request.url.host != _hosted.host) {
+          return _partialProviderResponse(request);
+        }
+        if (request.url.path == '/v1/status') return _directSearchStatus();
+        expect(request.url.path, '/v1/search');
+        serverSearches++;
+        return _json({
+          'success': true,
+          'data': {
+            'songs': {'results': []},
+            'artists': {'results': []},
+            'playlists': {'results': []},
+            'partial': partial,
+          },
+        });
+      });
+
+      await api.status();
+      final result = await api.searchAll(_query);
+
+      expect(serverSearches, 1);
+      expect(result.songs.map((song) => song.id), ['saavn:boomsong']);
+      expect(result.artists.map((artist) => artist.id), ['saavn:artist1']);
+      expect(result.playlists.map((playlist) => playlist.id), ['saavn:mix1']);
+    }, skip: kIsWeb);
+  }
+
+  test('partial server recovery augments direct categories without duplicates',
+      () async {
+    final api = _api((request) async {
+      if (request.url.host != _hosted.host) {
+        return _partialProviderResponse(request);
+      }
+      if (request.url.path == '/v1/status') return _directSearchStatus();
+      expect(request.url.path, '/v1/search');
+      return _json({
+        'success': true,
+        'data': {
+          'songs': {
+            'results': [
+              {'id': 'saavn:boomsong', 'title': 'Boom Shaka'},
+              {'id': 'saavn:server-song', 'title': 'Server song'},
+            ],
+          },
+          'artists': {
+            'results': [
+              {'id': 'saavn:server-artist', 'name': 'Server artist'},
+            ],
+          },
+          'playlists': {
+            'results': [
+              {'id': 'saavn:mix1', 'name': 'Direct mix'},
+              {'id': 'saavn:server-mix', 'name': 'Server mix'},
+            ],
+          },
+          'partial': true,
+        },
+      });
+    });
+
+    await api.status();
+    final result = await api.searchAll(_query);
+
+    expect(result.songs.map((song) => song.id),
+        unorderedEquals(['saavn:boomsong', 'saavn:server-song']));
+    expect(result.artists.map((artist) => artist.id),
+        unorderedEquals(['saavn:artist1', 'saavn:server-artist']));
+    expect(result.playlists.map((playlist) => playlist.id),
+        unorderedEquals(['saavn:mix1', 'saavn:server-mix']));
+  }, skip: kIsWeb);
+
   test(
-    'native search recovers when startup status and search cannot connect',
+    'native hosted search works after startup status cannot connect',
     () async {
       final offline = http.ClientException('Connection refused');
       final paths = <String>[];
@@ -67,7 +192,7 @@ void main() {
       await expectLater(api.status(), throwsA(same(offline)));
       final song = (await api.searchAll(_query)).songs.single;
 
-      expect(paths, ['/v1/status', '/v1/search']);
+      expect(paths, ['/v1/status']);
       expect(song.id, 'saavn:boomsong');
       expect(song.artist, r'KR$NA');
       expect(song.downloadable, isFalse);
@@ -75,7 +200,7 @@ void main() {
     skip: kIsWeb,
   );
 
-  testWidgets('a stalled Swar request yields to native catalog search', (
+  testWidgets('a stalled server recovery preserves native catalog results', (
     tester,
   ) async {
     final stalled = Completer<http.Response>();
@@ -83,10 +208,11 @@ void main() {
     final api = _api((request) async {
       if (request.url.host == _hosted.host) return stalled.future;
       providerReached = true;
-      return _providerResponse(request);
+      return _partialProviderResponse(request);
     });
 
     final search = api.searchAll(_query);
+    await tester.pump();
     await tester.pump(const Duration(seconds: 15));
 
     expect(providerReached, isTrue);
@@ -94,37 +220,34 @@ void main() {
     stalled.complete(http.Response('', 504));
   }, skip: kIsWeb);
 
-  test('a gateway failure recovers with native provider results', () async {
+  test('a gateway failure preserves partial native provider results', () async {
+    var serverSearches = 0;
     final api = _api((request) async {
       if (request.url.host == _hosted.host) {
+        serverSearches++;
         return http.Response('Bad Gateway', 502);
       }
-      return _providerResponse(request);
+      return _partialProviderResponse(request);
     });
 
     expect((await api.searchAll(_query)).songs.single.id, 'saavn:boomsong');
+    expect(serverSearches, 1);
   }, skip: kIsWeb);
 
   test(
-    'status can opt out of provider fallback while search is pending',
+    'startup status can opt out of native hosted search',
     () async {
-      final received = Completer<void>();
-      final response = Completer<http.Response>();
       final api = _api((request) async {
         expect(request.url.host, _hosted.host);
         if (request.url.path == '/v1/status') {
           return _json({'success': true, 'data': {}});
         }
-        received.complete();
-        return response.future;
+        return http.Response('Bad Gateway', 502);
       });
 
-      final search = api.searchAll(_query);
-      await received.future;
       await api.status();
-      response.complete(http.Response('Bad Gateway', 502));
       await expectLater(
-        search,
+        api.searchAll(_query),
         throwsA(isA<ApiException>().having((e) => e.status, 'status', 502)),
       );
     },
@@ -164,12 +287,16 @@ void main() {
     test('search respects the server response for $code', () async {
       final api = _api((request) async {
         expect(request.url.host, _hosted.host);
+        if (request.url.path == '/v1/status') {
+          return _json({'success': true, 'data': {}});
+        }
         return _json({
           'success': false,
           'error': {'code': code},
         }, status);
       });
 
+      await api.status();
       await expectLater(
         api.searchAll(_query),
         throwsA(isA<ApiException>().having((e) => e.code, 'code', code)),

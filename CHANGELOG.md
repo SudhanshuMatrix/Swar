@@ -15,6 +15,7 @@ release notes.
 ### Fixed
 
 - Search can still find songs on Android and desktop when the hosted Swar server is temporarily unreachable.
+- Hosted search starts on the device before server status arrives, keeps working results when server recovery is incomplete, and shares that search path with the Jam song picker.
 
 ## [1.2.10] - 2026-11-08
 
