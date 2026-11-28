@@ -43,24 +43,6 @@ class DeepSearchResult {
   DeepSearchResult(this.tracks, this.notice);
 }
 
-class RadioStation {
-  final String id;
-  final String label;
-
-  /// How the station was built, e.g. "provider_station_ranked" or
-  /// "random_discovery". Shown so the app never over-claims.
-  final String generation;
-  final List<Track> tracks;
-  RadioStation({required this.id, required this.label, required this.generation, required this.tracks});
-
-  factory RadioStation.fromJson(Map<String, dynamic> j) => RadioStation(
-        id: j['id'] as String,
-        label: (j['label'] as String?) ?? 'Radio',
-        generation: (j['generation'] as String?) ?? '',
-        tracks: ((j['tracks'] as List?) ?? const []).cast<Map<String, dynamic>>().map(Track.fromJson).toList(),
-      );
-}
-
 class DownloadEligibility {
   final bool eligible;
   final String reason;
@@ -74,11 +56,23 @@ class DownloadEligibility {
 /// Talks to the Swar Go backend (/server).
 class ApiService {
   final String baseUrl;
-  ApiService({String? baseUrl, http.Client? client})
+  ApiService({String? baseUrl, http.Client? client, this.onCatalogTracks})
       : baseUrl = baseUrl ?? ApiConfig.baseUrl,
         _http = client == null ? _sharedHttp : _StatusClient(client),
         _directCatalog = client == null ? _sharedCatalog : DirectCatalog(client),
         _searchOptions = client == null ? _sharedSearchOptions : {};
+
+  /// Public catalog metadata only; callers may retain it on this device.
+  final void Function(Iterable<Track>)? onCatalogTracks;
+
+  void _rememberCatalog(Iterable<Track> tracks) {
+    if (onCatalogTracks == null) return;
+    try {
+      onCatalogTracks!(tracks);
+    } catch (_) {
+      // Local persistence must not fail an otherwise successful catalog request.
+    }
+  }
 
   static const _deviceBox = 'swar_device';
 
@@ -214,7 +208,9 @@ class ApiService {
     }
     final data = jsonDecode(res.body) as Map<String, dynamic>;
     final results = (data['results'] as List).cast<Map<String, dynamic>>();
-    return results.map(Track.fromJson).toList();
+    final tracks = results.map(Track.fromJson).toList();
+    _rememberCatalog(tracks);
+    return tracks;
   }
 
   ApiException _legacyError(http.Response res, String fallback) {
@@ -236,6 +232,7 @@ class ApiService {
     final cached = _audioCache.remove(trackId);
     if (cached != null && now.isBefore(cached.expires)) {
       _audioCache[trackId] = cached;
+      _rememberCatalog([cached.result.track]);
       return cached.result;
     }
     final res = await _http.get(Uri.parse('$baseUrl/track/${Uri.encodeComponent(trackId)}'));
@@ -247,6 +244,7 @@ class ApiService {
     // Deep Search audio is relayed by the server and comes back as a path.
     if (url.startsWith('/')) url = '$baseUrl$url';
     final result = StreamResult(url: url, track: Track.fromJson(data), isPreview: data['preview'] == true);
+    _rememberCatalog([result.track]);
     _audioCache[trackId] = (result: result, expires: now.add(const Duration(minutes: 30)));
     if (_audioCache.length > 100) _audioCache.remove(_audioCache.keys.first);
     return result;
@@ -264,59 +262,6 @@ class ApiService {
       return e;
     } catch (_) {}
     return null;
-  }
-
-  Future<List<Track>> getRelated(String trackId) async {
-    final res = await _http.get(Uri.parse('$baseUrl/related/${Uri.encodeComponent(trackId)}'));
-    if (res.statusCode != 200) {
-      throw _legacyError(res, 'Could not fetch related tracks');
-    }
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final results = (data['results'] as List).cast<Map<String, dynamic>>();
-    return results.map(Track.fromJson).toList();
-  }
-
-  /// Ranked next songs for [seedId]. [session] is what played before it this
-  /// session (newest first) and [skipped] what the listener skipped, so the
-  /// server can follow the session's mood. Falls back to the simpler
-  /// related list if the server is older.
-  Future<List<Track>> recommendNext(String seedId,
-      {List<String> session = const [],
-      List<String> skipped = const [],
-      List<String> exclude = const [],
-      int limit = 10}) async {
-    try {
-      final data = await _authed('POST', '/v1/recommendations/next', body: {
-        'seedTrackId': seedId,
-        'session': session.take(50).toList(),
-        'skipped': skipped.take(200).toList(),
-        'exclude': exclude.take(500).toList(),
-        'limit': limit,
-      }) as Map<String, dynamic>;
-      return ((data['results'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map((r) => Track.fromJson(r['track'] as Map<String, dynamic>))
-          .toList();
-    } on ApiException catch (e) {
-      if (e.code == 'invalid_request' || e.status == 404) return getRelated(seedId);
-      rethrow;
-    }
-  }
-
-  /// Tells the server a song was played or skipped; it uses this to rank
-  /// future recommendations. Best effort.
-  Future<void> recordPlay(String trackId,
-      {required DateTime startedAt, required Duration played, required bool skipped}) async {
-    await _authed('POST', '/v1/library/history', body: {
-      'events': [
-        {
-          'trackId': trackId,
-          'playedAt': startedAt.millisecondsSinceEpoch,
-          'msPlayed': played.inMilliseconds,
-          'skipped': skipped,
-        }
-      ],
-    });
   }
 
   // ---- Playlists from the catalog ----
@@ -348,7 +293,10 @@ class ApiService {
       _catalogSearch.cached(query, limit);
 
   Future<CatalogResults> searchAll(String query, {int limit = _searchLimit}) {
-    return _catalogSearch.search(query, limit);
+    return _catalogSearch.search(query, limit).then((results) {
+      _rememberCatalog(results.songs);
+      return results;
+    });
   }
 
   Future<({CatalogResults results, bool partial})> _loadCatalog(
@@ -500,7 +448,9 @@ class ApiService {
   /// The artist's profile with their top songs.
   Future<OnlineArtist> artist(String id) async {
     final data = await _public('GET', '/v1/artists/${Uri.encodeComponent(id)}');
-    return OnlineArtist.fromJson(data as Map<String, dynamic>);
+    final artist = OnlineArtist.fromJson(data as Map<String, dynamic>);
+    _rememberCatalog(artist.topSongs);
+    return artist;
   }
 
   /// One page of an artist's songs, most popular first, with the total the
@@ -510,12 +460,15 @@ class ApiService {
         as Map<String, dynamic>;
     final tracks =
         ((data['results'] as List?) ?? const []).whereType<Map<String, dynamic>>().map(Track.fromJson).toList();
+    _rememberCatalog(tracks);
     return (tracks: tracks, total: (data['total'] as num?)?.toInt() ?? 0);
   }
 
   Future<OnlinePlaylist> playlist(String id, {int limit = 100}) async {
     final data = await _public('GET', '/v1/playlists/${Uri.encodeComponent(id)}?limit=$limit');
-    return OnlinePlaylist.fromJson(data as Map<String, dynamic>);
+    final playlist = OnlinePlaylist.fromJson(data as Map<String, dynamic>);
+    _rememberCatalog(playlist.tracks);
+    return playlist;
   }
 
   // ---- Deep Search ----
@@ -539,28 +492,9 @@ class ApiService {
       data = await _public('POST', '/v1/search/deep', body: {'query': query, 'limit': limit}) as Map<String, dynamic>;
     }
     final results = ((data['results'] as List?) ?? const []).cast<Map<String, dynamic>>();
-    return DeepSearchResult(results.map(Track.fromJson).toList(), (data['notice'] as String?) ?? '');
-  }
-
-  // ---- Playback ----
-
-  /// Warms the server's cache for the next one or two tracks.
-  Future<void> prefetch(List<String> trackIds, {bool dataSaver = false}) async {
-    if (trackIds.isEmpty) return;
-    await _public('POST', '/v1/playback/prefetch',
-        body: {'trackIds': trackIds.take(2).toList(), 'dataSaver': dataSaver});
-  }
-
-  // ---- Radio ----
-
-  Future<RadioStation> startRadio(String kind, String seed, {int count = 15}) async {
-    final data = await _authed('POST', '/v1/radio', body: {'kind': kind, 'seed': seed, 'count': count});
-    return RadioStation.fromJson(data as Map<String, dynamic>);
-  }
-
-  Future<List<Track>> radioNext(String stationId, {int count = 10}) async {
-    final data = await _authed('POST', '/v1/radio/$stationId/next', body: {'count': count});
-    return RadioStation.fromJson(data as Map<String, dynamic>).tracks;
+    final tracks = results.map(Track.fromJson).toList();
+    _rememberCatalog(tracks);
+    return DeepSearchResult(tracks, (data['notice'] as String?) ?? '');
   }
 
   // ---- Downloads ----
@@ -604,22 +538,6 @@ class ApiService {
       localId: (data['localId'] as String?) ?? trackId,
       url: url,
     );
-  }
-
-  /// Reports download status so the server-side record stays in step.
-  Future<void> reportDownload(String trackId, String status,
-      {int bytesTotal = 0, int bytesDone = 0, String sha256 = '', String error = ''}) async {
-    await _authed('PUT', '/v1/downloads/${Uri.encodeComponent(trackId)}', body: {
-      'status': status,
-      'bytesTotal': bytesTotal,
-      'bytesDone': bytesDone,
-      'sha256': sha256,
-      'error': error,
-    });
-  }
-
-  Future<void> removeDownloadRecord(String trackId) async {
-    await _authed('DELETE', '/v1/downloads/${Uri.encodeComponent(trackId)}');
   }
 
   // ---- Swar Jam ----

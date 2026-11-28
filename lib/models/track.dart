@@ -11,6 +11,16 @@ class Track {
   // tracks simply leave them at their defaults.
   final String provider;
   final String album;
+  final String genre;
+  final String language;
+  final int? year;
+
+  /// Provider-supplied play count, when present; never a local listen count.
+  final int? popularity;
+
+  /// Local provenance only. Unselected recommendations must not fetch artwork
+  /// or warm audio URLs, which would disclose the generated selection.
+  final bool recommendationGenerated;
 
   /// Whether this server will hand out a stream for the track.
   final bool playable;
@@ -29,12 +39,30 @@ class Track {
     required this.duration,
     this.provider = '',
     this.album = '',
+    this.genre = '',
+    this.language = '',
+    this.year,
+    this.popularity,
+    this.recommendationGenerated = false,
     this.playable = true,
     this.downloadable = false,
     this.youtubeId,
   });
 
   bool get isDeepSearchResult => provider == 'yt' || id.startsWith('yt:');
+
+  String get artworkUrl => recommendationGenerated ? '' : thumbnailUrl;
+
+  Track asRecommendation() => Track(
+        id: id, title: title, artist: artist, thumbnailUrl: thumbnailUrl,
+        duration: duration, provider: provider, album: album, genre: genre,
+        language: language, year: year, popularity: popularity,
+        playable: playable, downloadable: downloadable, youtubeId: youtubeId,
+        recommendationGenerated: true,
+      );
+
+  static int? _number(Object? value) =>
+      value is num ? value.toInt() : int.tryParse('$value');
 
   /// Parses both the legacy shape ({artist, thumbnail, duration}) and the
   /// /v1 shape ({artists: [...], images: [...], durationSec}).
@@ -68,6 +96,10 @@ class Track {
       duration: Duration(seconds: seconds),
       provider: (json['provider'] as String?) ?? '',
       album: album is String ? album : '',
+      genre: (json['genre'] as String?) ?? '',
+      language: (json['language'] as String?) ?? '',
+      year: _number(json['year']),
+      popularity: _number(json['playCount']),
       playable: (json['playable'] as bool?) ?? true,
       downloadable: (json['downloadable'] as bool?) ?? (download is Map ? download['eligible'] == true : false),
       youtubeId: ytId,
@@ -82,6 +114,11 @@ class Track {
         'duration': duration.inSeconds,
         'provider': provider,
         'album': album,
+        'genre': genre,
+        'language': language,
+        'year': year,
+        'popularity': popularity,
+        'recommendationGenerated': recommendationGenerated,
         'playable': playable,
         'downloadable': downloadable,
         'youtube_id': youtubeId,
@@ -98,6 +135,11 @@ class Track {
       duration: Duration(seconds: seconds),
       provider: (map['provider'] as String?) ?? '',
       album: (map['album'] as String?) ?? '',
+      genre: (map['genre'] as String?) ?? '',
+      language: (map['language'] as String?) ?? '',
+      year: _number(map['year']),
+      popularity: _number(map['popularity']),
+      recommendationGenerated: map['recommendationGenerated'] == true,
       playable: (map['playable'] as bool?) ?? true,
       downloadable: (map['downloadable'] as bool?) ?? false,
       youtubeId: map['youtube_id'] as String?,

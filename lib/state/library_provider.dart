@@ -1,10 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../models/playlist.dart';
 import '../models/track.dart';
 import '../services/library_service.dart';
+import '../recommendations/recommendation_service.dart';
 
 class LibraryProvider extends ChangeNotifier {
+  LibraryProvider({this.recommendations});
+
+  final RecommendationService? recommendations;
   List<Playlist> playlists = [];
   List<Track> liked = [];
   List<Track> recent = [];
@@ -17,6 +23,10 @@ class LibraryProvider extends ChangeNotifier {
     recent = LibraryService.instance.getRecent();
     mostPlayed = LibraryService.instance.getMostPlayed();
     searches = LibraryService.instance.getSearches();
+    final local = recommendations;
+    if (local != null) {
+      unawaited(local.updateLibrary(liked: liked, playlists: playlists).catchError((_) {}));
+    }
     notifyListeners();
   }
 

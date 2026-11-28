@@ -45,7 +45,7 @@ class PlayerBar extends StatelessWidget {
                 padding: const EdgeInsets.all(Gaps.xs),
                 child: Row(
                   children: [
-                    Artwork(url: track.thumbnailUrl, size: 56),
+                    Artwork(url: playbackArtworkUrl(context, track), size: 56),
                     const SizedBox(width: Gaps.md),
                     Flexible(
                       child: Column(

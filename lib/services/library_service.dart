@@ -40,6 +40,21 @@ class LibraryService {
 
   Future<void> cacheTrack(Track t) => _tracks.put(t.id, t.toMap());
 
+  /// Existing local metadata used to seed on-device recommendations once.
+  List<Track> get cachedTracks => _tracks.keys
+      .map((id) => _trackFromId(id as String))
+      .whereType<Track>()
+      .toList();
+
+  Map<String, DateTime> get likedAt => {
+    for (final id in _liked.keys)
+      id as String: DateTime.fromMillisecondsSinceEpoch(_liked.get(id) as int),
+  };
+
+  Map<String, int> get playCounts => {
+    for (final id in _plays.keys) id as String: _plays.get(id) as int,
+  };
+
   Track? _trackFromId(String id) {
     final raw = _tracks.get(id);
     if (raw == null) return null;
@@ -176,14 +191,18 @@ class LibraryService {
 
   // ---- Listening session (resume after restart) ----
 
-  Future<void> saveSession(List<Track> queue, int index, Duration position) async {
+  Future<void> saveSession(List<Track> queue, int index, Duration position,
+      {bool offlineOnly = false}) async {
     for (final t in queue) {
       if (!_tracks.containsKey(t.id)) await cacheTrack(t);
     }
     await _session.put('state', {
       'ids': queue.map((t) => t.id).toList(),
+      'recommendationIds': queue.where((track) => track.recommendationGenerated)
+          .map((track) => track.id).toList(),
       'index': index,
       'positionMs': position.inMilliseconds,
+      'offlineOnly': offlineOnly,
     });
   }
 
@@ -195,14 +214,19 @@ class LibraryService {
     await _session.put('state', m);
   }
 
-  ({List<Track> queue, int index, Duration position})? loadSession() {
+  ({List<Track> queue, int index, Duration position, bool offlineOnly})? loadSession() {
     final raw = _session.get('state');
     if (raw == null) return null;
     final m = Map<String, dynamic>.from(raw as Map);
-    final queue = List<String>.from(m['ids'] as List? ?? const []).map(_trackFromId).whereType<Track>().toList();
+    final generated = Set<String>.from(m['recommendationIds'] as List? ?? const []);
+    final queue = List<String>.from(m['ids'] as List? ?? const [])
+        .map(_trackFromId).whereType<Track>()
+        .map((track) => generated.contains(track.id) ? track.asRecommendation() : track).toList();
     final index = m['index'] as int? ?? -1;
     if (queue.isEmpty || index < 0 || index >= queue.length) return null;
-    return (queue: queue, index: index, position: Duration(milliseconds: m['positionMs'] as int? ?? 0));
+    return (queue: queue, index: index,
+      position: Duration(milliseconds: m['positionMs'] as int? ?? 0),
+      offlineOnly: m['offlineOnly'] == true);
   }
 }
 

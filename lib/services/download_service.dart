@@ -110,7 +110,7 @@ class DownloadService extends ChangeNotifier {
       if (item.status == DownloadStatus.completed && !File(item.path).existsSync()) {
         item.status = DownloadStatus.failed;
         item.error = 'File missing; retry to download again';
-        unawaited(_report(item));
+        await _save(item);
       }
       _items[item.track.id] = item;
     }
@@ -198,7 +198,6 @@ class DownloadService extends ChangeNotifier {
     }
     _items[track.id] = item;
     await _save(item);
-    await _report(item);
     _run(item, source.url, headers: source.headers);
   }
 
@@ -214,14 +213,12 @@ class DownloadService extends ChangeNotifier {
         ..status = DownloadStatus.canceled
         ..error = e.message;
       await _save(item);
-      await _report(item);
       notifyListeners();
     } catch (e) {
       item
         ..status = DownloadStatus.failed
         ..error = friendlyError(e);
       await _save(item);
-      await _report(item);
       notifyListeners();
     }
   }
@@ -233,7 +230,6 @@ class DownloadService extends ChangeNotifier {
     await job.cancel();
     item.status = DownloadStatus.paused;
     await _save(item);
-    await _report(item);
     notifyListeners();
   }
 
@@ -246,7 +242,6 @@ class DownloadService extends ChangeNotifier {
       ..bytesDone = 0;
     await _deleteFile(item);
     await _save(item);
-    await _report(item);
     notifyListeners();
   }
 
@@ -257,9 +252,6 @@ class DownloadService extends ChangeNotifier {
     if (item == null) return;
     await _deleteFile(item);
     await _box?.delete(trackId);
-    try {
-      await api.removeDownloadRecord(trackId);
-    } catch (_) {}
     notifyListeners();
   }
 
@@ -291,7 +283,6 @@ class DownloadService extends ChangeNotifier {
         ..bytesDone = offset
         ..bytesTotal = total ?? 0;
       await _save(item);
-      await _report(item);
       notifyListeners();
 
       final sink = file.openWrite(mode: offset > 0 ? FileMode.append : FileMode.write);
@@ -314,7 +305,7 @@ class DownloadService extends ChangeNotifier {
       if (item.bytesTotal == 0) item.bytesTotal = item.bytesDone;
 
       item.status = DownloadStatus.verifying;
-      await _report(item);
+      await _save(item);
       notifyListeners();
       final size = await file.length();
       if (size != item.bytesTotal || size == 0) {
@@ -323,14 +314,12 @@ class DownloadService extends ChangeNotifier {
       item.sha256 = (await sha256.bind(file.openRead()).first).toString();
       item.status = DownloadStatus.completed;
       await _save(item);
-      await _report(item);
     } catch (e) {
       if (job.canceled) return;
       item
         ..status = DownloadStatus.failed
         ..error = friendlyError(e);
       await _save(item);
-      await _report(item);
     } finally {
       job.client.close();
       if (_jobs[item.track.id] == job) _jobs.remove(item.track.id);
@@ -352,21 +341,6 @@ class DownloadService extends ChangeNotifier {
   }
 
   Future<void> _save(DownloadItem item) async => _box?.put(item.track.id, item.toMap());
-
-  /// Best effort: the local state is authoritative for the files; the
-  /// server record lets other features know what is offline.
-  Future<void> _report(DownloadItem item) async {
-    try {
-      await api.reportDownload(
-        item.track.id,
-        item.status.name,
-        bytesTotal: item.bytesTotal,
-        bytesDone: item.bytesDone,
-        sha256: item.status == DownloadStatus.completed ? item.sha256 : '',
-        error: item.error,
-      );
-    } catch (_) {}
-  }
 
   static String _reasonText(String reason) {
     switch (reason) {

@@ -48,5 +48,16 @@ void main() {
     expect(s.queue.map((t) => t.id), ['saavn:4', 'saavn:5', 'saavn:6']);
     expect(s.index, 1);
     expect(s.position, const Duration(seconds: 50));
+    expect(s.offlineOnly, isFalse);
+  });
+
+  test('queue provenance survives even when original metadata is already cached', () async {
+    final original = _t(9);
+    await lib.cacheTrack(original);
+    await lib.saveSession([original.asRecommendation()], 0, Duration.zero, offlineOnly: true);
+    final session = lib.loadSession()!;
+    expect(session.queue.single.recommendationGenerated, isTrue);
+    expect(session.queue.single.artworkUrl, isEmpty);
+    expect(session.offlineOnly, isTrue);
   });
 }

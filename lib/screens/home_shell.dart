@@ -12,6 +12,7 @@ import '../widgets/artist_link.dart';
 import '../widgets/genre_card.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/player_bar.dart';
+import '../widgets/recommendation_sections.dart';
 import '../widgets/track_actions.dart';
 import '../widgets/track_tile.dart';
 import '../widgets/ui.dart';
@@ -401,6 +402,7 @@ class _HomeTab extends StatelessWidget {
               ),
             ),
             if (isBrandNew) SliverToBoxAdapter(child: _WelcomeBanner(onExplore: onExploreTap)),
+            const SliverToBoxAdapter(child: RecommendationSections()),
             if (library.playlists.isNotEmpty || library.liked.isNotEmpty)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(side, Gaps.lg, side, 0),
@@ -627,7 +629,7 @@ class _CoverCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Artwork(url: track.thumbnailUrl, size: 146, radius: Gaps.radius),
+              const Artwork(url: '', size: 146, radius: Gaps.radius),
               const SizedBox(height: Gaps.sm),
               Text(track.title,
                   maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),

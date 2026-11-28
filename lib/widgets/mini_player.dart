@@ -36,7 +36,7 @@ class MiniPlayer extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(Gaps.sm, Gaps.sm, Gaps.xs, Gaps.sm),
                 child: Row(
                   children: [
-                    Hero(tag: 'now-playing-art', child: Artwork(url: track.thumbnailUrl, size: 44)),
+                    Hero(tag: 'now-playing-art', child: Artwork(url: playbackArtworkUrl(context, track), size: 44)),
                     const SizedBox(width: Gaps.md),
                     Expanded(
                       child: Column(

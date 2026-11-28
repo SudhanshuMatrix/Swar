@@ -73,7 +73,7 @@ void showQueueSheet(BuildContext context) {
                         final t = queue[i];
                         final isCurrent = i == currentIndex;
                         return ListTile(
-                          leading: Artwork(url: t.thumbnailUrl, size: 44),
+                          leading: const Artwork(url: '', size: 44),
                           title: Text(
                             t.title,
                             maxLines: 1,
@@ -139,10 +139,10 @@ class NowPlayingScreen extends StatelessWidget {
           borderRadius: BorderRadius.circular(Gaps.radiusLg),
           child: AspectRatio(
             aspectRatio: 1,
-            child: track.thumbnailUrl.isEmpty
+            child: playbackArtworkUrl(context, track).isEmpty
                 ? const Artwork(url: '', size: 600)
                 : CachedNetworkImage(
-                    imageUrl: track.thumbnailUrl,
+                    imageUrl: playbackArtworkUrl(context, track),
                     fit: BoxFit.cover,
                     errorWidget: (_, __, ___) => const Artwork(url: '', size: 600),
                   ),
@@ -194,14 +194,14 @@ class NowPlayingScreen extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           // Blurred cover behind everything, tinted with the page colour.
-          if (track.thumbnailUrl.isNotEmpty)
+          if (playbackArtworkUrl(context, track).isNotEmpty)
             // Its own layer, so the blur is drawn once rather than again
             // every time the controls change.
             RepaintBoundary(
               child: ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 60, sigmaY: 60),
                 // Heavily blurred, so a small decode looks the same.
-                child: CachedNetworkImage(imageUrl: track.thumbnailUrl, fit: BoxFit.cover, memCacheHeight: 160),
+                child: CachedNetworkImage(imageUrl: playbackArtworkUrl(context, track), fit: BoxFit.cover, memCacheHeight: 160),
               ),
             ),
           Container(

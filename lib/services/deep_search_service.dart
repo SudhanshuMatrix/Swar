@@ -21,12 +21,14 @@ import 'ytdlp/ytdlp_input.dart';
 /// background refresh runs, until [stale]. The last [_maxSaved] searches
 /// are also kept on disk. Stream URLs are never part of a result.
 class DeepSearchService {
-  DeepSearchService(this.api, {DateTime Function()? clock, DeepSearchRunner? device, bool Function()? deviceReady})
+  DeepSearchService(this.api, {DateTime Function()? clock, DeepSearchRunner? device, bool Function()? deviceReady,
+    this.onCatalogTracks})
       : _device = device ?? _defaultDevice,
         _deviceReady = deviceReady ?? (() => DeviceYtDlp.supported && DeviceYtDlp.instance.installed),
         _cache = TtlCache(maxEntries: 60, fresh: fresh, stale: stale, clock: clock);
 
   final ApiService api;
+  final void Function(Iterable<Track>)? onCatalogTracks;
   final DeepSearchRunner? _device;
   final bool Function() _deviceReady;
   final TtlCache<String, DeepSearchResult> _cache;
@@ -52,8 +54,10 @@ class DeepSearchService {
     final key = keyFor(query, limit);
     final hit = await _cache.get(key, () => _load(query, limit), onRefreshed: (v) {
       unawaited(_save());
+      onCatalogTracks?.call(v.tracks);
       onRefreshed?.call(v);
     });
+    onCatalogTracks?.call(hit.value.tracks);
     unawaited(_save());
     return hit;
   }
@@ -64,7 +68,7 @@ class DeepSearchService {
     if (_device == null || !_deviceReady()) return api.deepSearch(query, limit: limit);
 
     Object? deviceError;
-    final deviceF = _device!(query, limit).then<List<Track>?>((v) => v, onError: (Object e) {
+    final deviceF = _device(query, limit).then<List<Track>?>((v) => v, onError: (Object e) {
       deviceError = e;
       return null;
     });

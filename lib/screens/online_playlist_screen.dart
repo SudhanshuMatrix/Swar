@@ -97,6 +97,7 @@ class _OnlinePlaylistScreenState extends State<OnlinePlaylistScreen> {
               ),
             for (var i = 0; i < _tracks.length; i++)
               TrackTile(
+                localOnlyArtwork: false,
                   track: _tracks[i], onTap: () => player.playQueue(_tracks, i), trailing: TrackMenu(track: _tracks[i])),
           ],
         ),

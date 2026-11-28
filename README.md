@@ -103,7 +103,7 @@ the run page in the Actions tab.
  macOS, Windows, web   <---------------->  Deep Search (yt-dlp)
                            WebSocket       audio relay for Deep Search songs
                        <---------------->  recommendations, radio, library
-                           (Jam)           Jam sessions, download tracking
+                           (Jam)           explicit shared Jam sessions
 ```
 
 - **Catalog.** Android and desktop search JioSaavn and YouTube Music directly
@@ -117,9 +117,21 @@ the run page in the Actions tab.
   server's own yt-dlp is the fallback. See [docs/DEEP_SEARCH.md](docs/DEEP_SEARCH.md).
 - **Playback.** The app uses just_audio with audio_service for background
   playback, and libmpv on Linux.
-- **Storage.** The library, playlists and settings live on the device in
-  Hive. The server keeps an anonymous device token for recommendations, radio
-  and Jam.
+- **Recommendations.** Home picks, radio, autoplay and search reranking run
+  on the device using songs already found through search or browsing. Listening
+  events, preferences, dislikes and ranking caches stay in local Hive storage.
+  Search or browse music to grow the local catalog; no songs are invented for
+  a new installation. The "Downloaded only" filter also keeps autoplay offline.
+- **Privacy.** The app does not upload listening history, recommendation
+  context or download activity. Personalized sections use placeholders rather
+  than fetch artwork that would reveal those selections. Online playback and
+  explicit searches still disclose the requested song or query. Jam shares
+  chosen songs and playback controls with the server and participants.
+- **Storage.** The library, playlists, settings and recommendation data live
+  on the device in Hive. A device token is used for explicit Jam sessions.
+
+See [on-device recommendations](docs/ON_DEVICE_RECOMMENDATIONS.md) for the
+algorithm, network audit, storage limits, tests and limitations.
 
 The hosted server is at `https://swar-urov.onrender.com`, and release builds
 use it by default.

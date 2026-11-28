@@ -1,6 +1,8 @@
+import 'dart:async';
+import 'dart:ui';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
-import 'dart:ui';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -19,6 +21,8 @@ import 'services/library_service.dart';
 import 'services/ytdlp/device_ytdlp.dart';
 import 'state/library_provider.dart';
 import 'state/player_provider.dart';
+import 'recommendations/recommendation_service.dart';
+import 'models/track.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,6 +35,8 @@ Future<void> main() async {
   // just_audio has no built-in Linux/Windows player; media_kit provides one.
   if (!kIsWeb) JustAudioMediaKit.ensureInitialized(linux: true, windows: true);
   await LibraryService.instance.init();
+  final recommendations = RecommendationService();
+  await recommendations.init(library: LibraryService.instance);
   await AppSettings.instance.init();
   // yt-dlp on this device: checks what is installed (no network). The
   // first launch downloads it (YtDlpGate); updates then run in the
@@ -60,15 +66,32 @@ Future<void> main() async {
   }
 
   await ApiConfig.load();
-  final api = ApiService();
+  void rememberCatalog(Iterable<Track> tracks) {
+    unawaited(recommendations.ingestTracks(tracks).catchError((_) {}));
+  }
+  final api = ApiService(onCatalogTracks: rememberCatalog);
   final downloads = DownloadService(api: api);
   await downloads.init();
+  recommendations.downloadedIdsProvider = () => {
+    for (final item in downloads.items)
+      if (downloads.localFileFor(item.track.id) != null) item.track.id,
+  };
+  await recommendations.ingestTracks(downloads.items.map((item) => item.track));
+  var completedIds = <String>{};
+  downloads.addListener(() {
+    final completed = downloads.items
+        .where((item) => item.status == DownloadStatus.completed).toList();
+    final ids = completed.map((item) => item.track.id).toSet();
+    if (ids.length == completedIds.length && ids.containsAll(completedIds)) return;
+    completedIds = ids;
+    rememberCatalog(completed.map((item) => item.track));
+  });
   final jam = JamController(api: api);
-  final player = PlayerProvider(api: api, audioHandler: audioHandler)
+  final player = PlayerProvider(api: api, audioHandler: audioHandler, recommendations: recommendations)
     ..downloads = downloads
     ..jam = jam;
   jam.onPlaybackChanged = player.syncToJam;
-  final library = LibraryProvider()..refresh();
+  final library = LibraryProvider(recommendations: recommendations)..refresh();
   player
     ..onTrackStarted = library.refresh
     ..restoreSession();
@@ -92,7 +115,8 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         Provider<ApiService>.value(value: api),
-        Provider<DeepSearchService>.value(value: DeepSearchService(api)),
+        Provider<DeepSearchService>.value(value: DeepSearchService(api, onCatalogTracks: rememberCatalog)),
+        ChangeNotifierProvider<RecommendationService>.value(value: recommendations),
         ChangeNotifierProvider.value(value: AppSettings.instance),
         ChangeNotifierProvider.value(value: DeviceYtDlp.instance),
         ChangeNotifierProvider.value(value: player),

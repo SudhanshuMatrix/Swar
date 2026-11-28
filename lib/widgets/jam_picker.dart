@@ -162,7 +162,7 @@ class _JamSongPickerState extends State<_JamSongPicker> {
                     final t = list[i];
                     final added = _added.contains(t.id);
                     return ListTile(
-                      leading: Artwork(url: t.thumbnailUrl, size: 44),
+                      leading: const Artwork(url: '', size: 44),
                       title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                       subtitle: Text(t.artist,
                           maxLines: 1,

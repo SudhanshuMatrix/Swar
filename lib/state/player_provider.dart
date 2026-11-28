@@ -2,20 +2,20 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ScaffoldMessenger, SnackBar, Text;
-import 'package:flutter/widgets.dart' show precacheImage;
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import '../core/errors.dart';
 import '../models/track.dart';
+import '../recommendations/listening_event_collector.dart';
+import '../recommendations/recommendation_models.dart';
+import '../recommendations/recommendation_service.dart';
 import '../services/api_service.dart';
-import '../services/app_settings.dart';
 import '../services/audio_handler.dart';
 import '../services/download_service.dart';
 import '../services/jam_service.dart';
 import '../services/library_service.dart';
-import '../services/prefetch_planner.dart';
 import '../services/youtube_audio.dart';
 
 enum PlaybackRepeatMode { off, all, one }
@@ -30,9 +30,16 @@ class _Superseded implements Exception {
 /// The background-capable [SonivoAudioHandler] (just_audio + audio_service)
 /// is the single source of truth for position/duration/playing, so audio
 /// keeps playing in the background when the screen closes.
-class PlayerProvider extends ChangeNotifier {
+class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   final ApiService api;
   final SonivoAudioHandler audioHandler;
+  final RecommendationService? recommendations;
+  final ListeningEventCollector _listening;
+  final _subscriptions = <StreamSubscription<dynamic>>[];
+  Timer? _checkpointTimer;
+  bool _buffering = true;
+  bool _disposed = false;
+  bool _completing = false;
 
   /// When set, fully downloaded tracks play from disk instead of streaming.
   DownloadService? downloads;
@@ -43,25 +50,39 @@ class PlayerProvider extends ChangeNotifier {
   /// Called after a song starts, so the library can show it in recents.
   VoidCallback? onTrackStarted;
 
-  PlayerProvider({required this.api, required this.audioHandler}) {
+  PlayerProvider({
+    required this.api,
+    required this.audioHandler,
+    this.recommendations,
+    ListeningEventCollector? listeningCollector,
+  }) : _listening = listeningCollector ?? ListeningEventCollector() {
+    final restored = recommendations?.restoredSession;
+    if (restored != null) _listening.restore(restored);
+    WidgetsBinding.instance.addObserver(this);
+    _checkpointTimer = Timer.periodic(const Duration(seconds: 15), (_) => flushListening());
     audioHandler.onSkipToNext = next;
     audioHandler.onSkipToPrevious = previous;
 
-    audioHandler.playbackState.listen((state) {
+    _subscriptions.add(audioHandler.playbackState.listen((state) {
       final changed = state.playing != _playing;
       _playing = state.playing;
-      if (state.processingState == AudioProcessingState.completed) {
-        _onTrackFinished();
+      _buffering = state.processingState != AudioProcessingState.ready &&
+          state.processingState != AudioProcessingState.completed;
+      _observeListening();
+      if (state.processingState == AudioProcessingState.completed && _playingId != null && !_completing) {
+        _completing = true;
+        _onTrackFinished().whenComplete(() => _completing = false);
       }
       if (changed) notifyListeners();
-    });
+    }));
     // Position ticks very often. Only the progress bars follow it (through
     // [progress], a few times a second); everything else listening to the
     // player redraws on real changes only, which keeps slow phones smooth.
-    audioHandler.player.positionStream.listen((pos) {
+    _subscriptions.add(audioHandler.player.positionStream.listen((pos) {
       // A restored song shows where it was paused until it is loaded.
       if (_needsLoad) return;
       _position = pos;
+      _observeListening();
       if (_playingId != null && (pos - _lastSavedPosition).abs() >= const Duration(seconds: 5)) {
         _lastSavedPosition = pos;
         LibraryService.instance.savePosition(pos);
@@ -70,12 +91,13 @@ class PlayerProvider extends ChangeNotifier {
         _lastNotifiedPosition = pos;
         progress.value = pos;
       }
-    });
-    audioHandler.player.durationStream.listen((d) {
+    }));
+    _subscriptions.add(audioHandler.player.durationStream.listen((d) {
       if (_needsLoad) return;
       if (d != null) _duration = d;
+      _observeListening();
       notifyListeners();
-    });
+    }));
   }
 
   List<Track> _queue = [];
@@ -91,19 +113,20 @@ class PlayerProvider extends ChangeNotifier {
   bool _shuffle = false;
   PlaybackRepeatMode _repeat = PlaybackRepeatMode.off;
   bool _autoPlayRelated = true;
+  bool _queueOfflineOnly = false;
   double _volume = 1.0;
   String? _errorMessage;
-  String? _radioStationId;
 
   // Listening session, used to pick better next songs.
   final List<String> _sessionPlayed = []; // newest first
-  final Set<String> _sessionSkipped = {};
   String? _playingId;
-  DateTime _playStartedAt = DateTime.now();
   bool _endedNaturally = false;
   Future<void>? _topUp;
   String? _radioLabel;
+  Track? _radioSeed;
+  int _radioRequestId = 0;
   Duration _lastSavedPosition = Duration.zero;
+  Future<void> _sessionWrite = Future.value();
 
   // Restored from the last session: the song shows, and loads on first play.
   bool _needsLoad = false;
@@ -113,7 +136,7 @@ class PlayerProvider extends ChangeNotifier {
   // moved on must not replace the newer song.
   int _loadGen = 0;
   // Bumped when the queue changes, so preparation for an old order stops.
-  int _prefetchGen = 0;
+  int _queueGeneration = 0;
   // With shuffle, the song that plays next is picked in advance so the one
   // being prepared is the one that plays.
   int? _shuffleNext;
@@ -126,6 +149,7 @@ class PlayerProvider extends ChangeNotifier {
 
   @override
   void notifyListeners() {
+    if (_disposed) return;
     progress.value = _position;
     super.notifyListeners();
   }
@@ -206,6 +230,7 @@ class PlayerProvider extends ChangeNotifier {
     final saved = LibraryService.instance.loadSession();
     if (saved == null || currentTrack != null) return;
     _queue = saved.queue;
+    _queueOfflineOnly = saved.offlineOnly;
     _queueIndex = saved.index;
     _resumeAt = saved.position;
     _position = saved.position;
@@ -214,9 +239,15 @@ class PlayerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _saveSession() {
-    if (currentTrack == null) return;
-    LibraryService.instance.saveSession(_queue, _queueIndex, _position).catchError((_) {});
+  Future<void> _saveSession() {
+    if (currentTrack == null) return Future.value();
+    final queue = List<Track>.of(_queue);
+    final index = _queueIndex;
+    final position = _position;
+    final offlineOnly = _queueOfflineOnly;
+    _sessionWrite = _sessionWrite.then((_) => LibraryService.instance.saveSession(
+        queue, index, position, offlineOnly: offlineOnly)).catchError((_) {});
+    return _sessionWrite;
   }
 
   void toggleAutoPlayRelated() {
@@ -230,11 +261,14 @@ class PlayerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> playQueue(List<Track> tracks, int startIndex, {bool keepRadio = false}) async {
+  Future<void> playQueue(List<Track> tracks, int startIndex,
+      {bool keepRadio = false, bool offlineOnly = false}) async {
     if (!keepRadio) {
-      _radioStationId = null;
       _radioLabel = null;
+      _radioSeed = null;
     }
+    _queueGeneration++;
+    _queueOfflineOnly = offlineOnly;
     _queue = List.of(tracks);
     _queueIndex = startIndex;
     await _loadCurrent(autoplay: true);
@@ -251,6 +285,7 @@ class PlayerProvider extends ChangeNotifier {
 
   /// The queue's order or contents changed: prepare what now comes next.
   void _queueChanged() {
+    _queueGeneration++;
     if (_shuffleNext != null && (_shuffleNext! >= _queue.length || _shuffleNext == _queueIndex)) _shuffleNext = null;
     if (currentTrack != null && !_needsLoad && !_loading) _prefetchUpcoming();
   }
@@ -269,8 +304,11 @@ class PlayerProvider extends ChangeNotifier {
 
   void removeFromQueue(int index) {
     if (index < 0 || index >= _queue.length) return;
+    _queueGeneration++;
     if (index == _queueIndex) {
       if (_queue.length == 1) {
+        _closePlay();
+        _queueGeneration++;
         _queue.clear();
         _queueIndex = -1;
         audioHandler.stop();
@@ -291,6 +329,7 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> jumpToQueueIndex(int index) async {
     if (index < 0 || index >= _queue.length || index == _queueIndex) return;
+    _queueGeneration++;
     _queueIndex = index;
     await _loadCurrent(autoplay: true);
   }
@@ -329,7 +368,7 @@ class PlayerProvider extends ChangeNotifier {
     }
     _saveSession();
     _shuffleNext = null;
-    _prefetchGen++; // nothing left to prepare
+    _queueGeneration++; // nothing left to prepare
     notifyListeners();
   }
 
@@ -337,7 +376,8 @@ class PlayerProvider extends ChangeNotifier {
         id: t.id,
         title: t.title,
         artist: t.artist,
-        artUri: t.thumbnailUrl.isNotEmpty ? Uri.tryParse(t.thumbnailUrl) : null,
+        artUri: downloads?.localFileFor(t.id) == null && t.artworkUrl.isNotEmpty
+            ? Uri.tryParse(t.artworkUrl) : null,
         duration: t.duration,
       );
 
@@ -345,18 +385,28 @@ class PlayerProvider extends ChangeNotifier {
     final track = currentTrack;
     if (track == null) return;
     final gen = ++_loadGen;
-    _prefetchGen++; // what was being prepared may no longer come next
+    final resumed = _needsLoad;
+    final retainAttempt = resumed && _listening.activeTrackId == track.id;
+    _queueGeneration++; // what was being prepared may no longer come next
     _shuffleNext = null;
     _needsLoad = false;
-    _closePlay();
+    if (retainAttempt) {
+      _listening.seek(startAt);
+    } else {
+      _closePlay(userSkipped: true);
+    }
     _loading = true;
     _errorMessage = null;
     _position = Duration.zero;
+    _duration = track.duration;
     notifyListeners();
     String? streamUrl;
     try {
       final local = downloads?.localFileFor(track.id);
       final start = startAt > Duration.zero ? startAt : null;
+      if (_queueOfflineOnly && local == null) {
+        throw const ApiException(400, 'unavailable', 'This song is not downloaded on this device.');
+      }
       if (local != null) {
         await audioHandler.loadUrl(Uri.file(local).toString(), _mediaItem(track), startAt: start);
       } else if (track.isDeepSearchResult && YouTubeAudio.supported) {
@@ -367,15 +417,16 @@ class PlayerProvider extends ChangeNotifier {
       _check(gen);
       if (start != null) _position = start;
       if (autoplay) await audioHandler.play();
-      _playingId = track.id;
-      _playStartedAt = DateTime.now();
-      _endedNaturally = false;
+      _check(gen);
+      _startListening(track, resumed: resumed, retainAttempt: retainAttempt);
       _prefetchUpcoming();
       _maybeTopUpQueue();
       await LibraryService.instance.addRecent(track);
       await LibraryService.instance.countPlay(track);
       _lastSavedPosition = _position;
-      _saveSession();
+      _check(gen);
+      await _saveSession();
+      _check(gen);
       onTrackStarted?.call();
     } on _Superseded {
       return;
@@ -394,7 +445,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void _check(int gen) {
-    if (gen != _loadGen) throw const _Superseded();
+    if (_disposed || gen != _loadGen) throw const _Superseded();
   }
 
   /// JioSaavn songs play straight from the server's URL. Deep Search catalog
@@ -413,7 +464,8 @@ class PlayerProvider extends ChangeNotifier {
       serverError = err;
     }
     _check(gen);
-    final item = _mediaItem(stream?.track ?? track);
+    final metadata = stream?.track ?? track;
+    final item = _mediaItem(track.recommendationGenerated ? metadata.asRecommendation() : metadata);
     // JioSaavn gives the full song directly.
     if (stream != null && stream.url.isNotEmpty && !stream.isPreview) {
       await audioHandler.loadUrl(stream.url, item, startAt: start);
@@ -493,7 +545,8 @@ class PlayerProvider extends ChangeNotifier {
     try {
       final stream = await api.resolveAudio(track.id);
       _check(gen);
-      await audioHandler.loadUrl(stream.url, _mediaItem(stream.track), startAt: start);
+      await audioHandler.loadUrl(stream.url,
+          _mediaItem(track.recommendationGenerated ? stream.track.asRecommendation() : stream.track), startAt: start);
       return stream.url;
     } on _Superseded {
       rethrow;
@@ -511,7 +564,9 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
     final wasPlaying = _playing;
+    _observeListening();
     _playing = !wasPlaying;
+    _observeListening();
     notifyListeners();
     try {
       wasPlaying ? await audioHandler.pause() : await audioHandler.play();
@@ -529,7 +584,8 @@ class PlayerProvider extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await audioHandler.player.seek(pos);
+    _listening.seek(pos);
+    await audioHandler.seek(pos);
     _position = pos;
     _lastNotifiedPosition = pos;
     notifyListeners();
@@ -556,91 +612,54 @@ class PlayerProvider extends ChangeNotifier {
     return i;
   }
 
-  /// Prepares what plays next so skipping is instant (see
-  /// [upcomingIndexes]): the next Deep Search song's stream is resolved on
-  /// this device, artwork is cached (not in data saver), and the server is
-  /// asked to prepare the songs it plays itself. Work for a queue that has
-  /// changed since is dropped. Downloaded songs need nothing.
+  /// Shuffle selection stays local. Upcoming songs are never resolved or
+  /// fetched until playback actually selects them.
   void _prefetchUpcoming() {
-    final gen = ++_prefetchGen;
-    final settings = AppSettings.instance;
     if (_shuffle && _queue.length > 1) _shuffleNext ??= _randomOther();
-    final indexes = upcomingIndexes(
-      length: _queue.length,
-      current: _queueIndex,
-      count: settings.prefetchCount,
-      shuffleNext: _shuffle ? _shuffleNext : null,
-      repeatAll: _repeat == PlaybackRepeatMode.all,
-    );
-    final tracks = [
-      for (final i in indexes)
-        if (downloads?.localFileFor(_queue[i].id) == null) _queue[i],
-    ];
-    if (tracks.isEmpty) return;
-    bool onDevice(Track t) => t.isDeepSearchResult && YouTubeAudio.supported;
-    final serverIds = [for (final t in tracks) if (!onDevice(t)) t.id];
-    if (serverIds.isNotEmpty) api.prefetch(serverIds, dataSaver: settings.dataSaver).catchError((_) {});
-    // Give current song start a brief head start, then warm upcoming tracks
-    Timer(const Duration(milliseconds: 300), () async {
-      if (gen != _prefetchGen) return;
-      for (final t in tracks.take(2)) {
-        if (gen != _prefetchGen) break;
-        await _warmTrack(t);
-      }
-      if (gen != _prefetchGen || settings.dataSaver) return;
-      final ctx = ErrorPopup.navigatorKey.currentContext;
-      if (ctx == null || !ctx.mounted) return;
-      for (final t in tracks) {
-        if (t.thumbnailUrl.isNotEmpty) {
-          precacheImage(CachedNetworkImageProvider(t.thumbnailUrl), ctx).catchError((_) {});
-        }
-      }
-    });
   }
 
-  /// Warms up a track (e.g. from search suggestions or search results)
-  /// so that if the listener taps it, playback begins without delay.
-  void prewarmTrack(Track track) {
-    unawaited(_warmTrack(track));
-  }
+  /// Kept for search callers; viewing a suggestion never requests its audio.
+  void prewarmTrack(Track track) {}
 
-  Future<void> _warmTrack(Track track) async {
-    try {
-      if (downloads?.localFileFor(track.id) != null) return;
-      if (track.isDeepSearchResult && YouTubeAudio.supported) {
-        await YouTubeAudio.prefetch(track.id);
-        return;
-      }
-      // Catalog track: resolve audio URL so it's cached in memory
-      final stream = await api.resolveAudio(track.id);
-      if (stream.isPreview && YouTubeAudio.supported) {
-        // Deep search catalog songs need YouTube for the full song
-        var ytId = stream.track.youtubeId ?? track.youtubeId;
-        ytId ??= await YouTubeAudio.findVideoId(track.title, track.artist, track.duration);
-        if (ytId != null) {
-          await YouTubeAudio.prefetch(ytId);
-        }
-      }
-    } catch (_) {}
-  }
-
-  /// Starts a radio station seeded by [track] and plays it.
+  /// Builds a radio queue entirely from the catalog already on this device.
   Future<void> startRadio(Track track, {String kind = 'song'}) async {
     _errorMessage = null;
     _loading = true;
     notifyListeners();
+    final generation = ++_queueGeneration;
+    final requestId = ++_radioRequestId;
+    final loadGeneration = _loadGen;
     try {
-      final station = await api.startRadio(kind, track.id);
-      final tracks = [track, ...station.tracks.where((t) => t.id != track.id)];
-      await playQueue(tracks, 0, keepRadio: true);
-      _radioStationId = station.id;
-      _radioLabel = station.label;
+      final artistRadio = kind == 'artist';
+      final artist = track.artist.trim();
+      if (artistRadio && artist.isEmpty) {
+        throw const InputError('Artist information is unavailable for this song.');
+      }
+      // This descriptor anchors local ranking; it never becomes a queue item.
+      final seed = artistRadio ? Track(
+        id: 'local-artist:${artist.toLowerCase().replaceAll(RegExp(r'\s+'), ' ')}',
+        title: '', artist: artist, thumbnailUrl: '', duration: Duration.zero,
+        playable: false,
+      ) : track;
+      final service = recommendations;
+      final picks = service == null ? <Track>[] : await service.recommend(
+        seed: seed,
+        excludeIds: {track.id},
+        mode: RecommendationMode.radio,
+        limit: 15,
+      );
+      if (_disposed || generation != _queueGeneration || (jam?.inJam ?? false)) return;
+      _radioSeed = seed;
+      _radioLabel = artistRadio ? 'Artist radio: $artist' : 'Radio: ${track.title}';
+      await playQueue([track, ...picks.map((t) => t.asRecommendation())], 0, keepRadio: true);
     } catch (e) {
+      if (generation != _queueGeneration) return;
       _errorMessage = 'Could not start radio. ${friendlyError(e)}';
-      ErrorPopup.show(e, title: "Couldn't start radio", onRetry: () => startRadio(track, kind: kind));
     } finally {
-      _loading = false;
-      notifyListeners();
+      if (!_disposed && requestId == _radioRequestId && loadGeneration == _loadGen) {
+        _loading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -651,44 +670,56 @@ class PlayerProvider extends ChangeNotifier {
   /// starting, then every device starts it at the moment the server picked,
   /// so phones that load slower don't fall behind.
   Future<void> syncToJam(JamController j) async {
+    if (_disposed) return;
     final sync = ++_jamSync;
+    bool active() => !_disposed && sync == _jamSync;
+    _queueOfflineOnly = false; // Joining is an explicit shared playback action.
+    _radioLabel = null;
+    _radioSeed = null;
     final shared = j.nowPlaying;
     if (shared == null) {
       if (_playing) await audioHandler.pause();
       return;
     }
     if (currentTrack?.id != shared.id) {
-      _radioStationId = null;
-      _radioLabel = null;
       _queue = [shared];
       _queueIndex = 0;
-      await _loadCurrent(autoplay: false);
-      if (sync != _jamSync) return; // a newer update took over
+      final pending = _loadCurrent(autoplay: false);
+      final requestedLoad = _loadGen;
+      await pending;
+      if (!active() || requestedLoad != _loadGen || currentTrack?.id != shared.id) return;
     }
+    final loadGeneration = _loadGen;
+    bool current() => active() && loadGeneration == _loadGen;
     Duration drift() => (j.position - audioHandler.player.position).abs();
     if (!j.playing) {
       if (_playing) await audioHandler.pause();
+      if (!current()) return;
       if (drift() > const Duration(milliseconds: 500)) await seek(j.position);
       return;
     }
     final wait = j.startsIn;
     if (wait > Duration.zero) {
       if (_playing) await audioHandler.pause();
+      if (!current()) return;
       await seek(j.position);
+      if (!current()) return;
       await Future<void>.delayed(j.startsIn);
-      if (sync != _jamSync) return;
+      if (!current()) return;
       await audioHandler.play();
       return;
     }
     if (drift() > const Duration(milliseconds: 400)) await seek(j.position);
+    if (!current()) return;
     if (!_playing) await audioHandler.play();
+    if (!current()) return;
     // Joining late or loading slowly: check once more after buffering.
     await Future<void>.delayed(const Duration(seconds: 2));
-    if (sync == _jamSync && j.playing && drift() > const Duration(milliseconds: 400)) await seek(j.position);
+    if (current() && j.playing && drift() > const Duration(milliseconds: 400)) await seek(j.position);
   }
 
   Future<void> next() async {
-    if (_queue.isEmpty) return;
+    if (_disposed || _queue.isEmpty) return;
     if (_shuffle && _queue.length > 1) {
       // The song picked (and prepared) in advance, if it is still valid.
       final picked = _shuffleNext;
@@ -702,8 +733,10 @@ class PlayerProvider extends ChangeNotifier {
           // Usually the queue was already topped up in the background; if
           // not, fetch now.
           final before = _queue.length;
-          await (_topUp ?? _fetchMore());
-          if (_queue.length == before) await _fetchMore();
+          final generation = _queueGeneration;
+          final selected = currentTrack?.id;
+          await _fetchMore();
+          if (_disposed || generation != _queueGeneration || selected != currentTrack?.id || (jam?.inJam ?? false)) return;
           if (_queue.length > before) {
             _queueIndex++;
             await _loadCurrent(autoplay: true);
@@ -729,58 +762,117 @@ class PlayerProvider extends ChangeNotifier {
     await _loadCurrent(autoplay: true);
   }
 
-  /// Ends the current play: remembers it for this session and reports it
-  /// (as a skip if less than half was heard and it didn't finish).
-  void _closePlay() {
-    final id = _playingId;
-    if (id == null) return;
-    _playingId = null;
-    final heard = _position;
-    final skipped = !_endedNaturally && _duration > Duration.zero && heard < _duration * 0.5;
-    _sessionPlayed
-      ..remove(id)
-      ..insert(0, id);
-    if (_sessionPlayed.length > 30) _sessionPlayed.removeLast();
-    if (skipped) _sessionSkipped.add(id);
-    api.recordPlay(id, startedAt: _playStartedAt, played: heard, skipped: skipped).catchError((_) {});
+  void _startListening(Track track, {bool resumed = false, bool retainAttempt = false}) {
+    _playingId = track.id;
+    _endedNaturally = false;
+    if (retainAttempt) {
+      _listening.seek(_position);
+    } else {
+      _listening.start(track, position: _position, resumed: resumed);
+    }
+    _observeListening();
   }
 
-  /// Keeps a couple of songs ready so the next one starts without a wait.
+  void _observeListening() {
+    _listening.update(position: _position, playing: _playing,
+        buffering: _buffering, duration: _duration);
+  }
+
+  /// Writes local checkpoints with the same event identity as finalization.
+  Future<void> flushListening() async {
+    if (_disposed) return;
+    _observeListening();
+    final event = _listening.checkpoint();
+    if (event != null) await recommendations?.recordListening(event);
+    await recommendations?.checkpointSession(_listening.toMap());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    unawaited(flushListening());
+  }
+
+  void _closePlay({bool completed = false, bool userSkipped = false}) {
+    final id = _playingId;
+    _observeListening();
+    final event = _listening.finish(completed: completed, userSkipped: userSkipped && !_endedNaturally);
+    _playingId = null;
+    if (id != null) {
+      _sessionPlayed..remove(id)..insert(0, id);
+      if (_sessionPlayed.length > 30) _sessionPlayed.removeLast();
+    }
+    if (event != null) unawaited(recommendations?.recordListening(event) ?? Future.value());
+    unawaited(recommendations?.checkpointSession(_listening.toMap()) ?? Future.value());
+  }
+
   void _maybeTopUpQueue() {
     if (!_autoPlayRelated || _repeat == PlaybackRepeatMode.all || _topUp != null) return;
     if (jam?.inJam ?? false) return;
     if (_queueIndex < _queue.length - 2) return;
-    _topUp = _fetchMore().whenComplete(() => _topUp = null);
+    unawaited(_fetchMore());
   }
 
   Future<void> _fetchMore() async {
-    final seed = _queue.isNotEmpty ? _queue.last : currentTrack;
-    if (seed == null) return;
+    final pending = _topUp;
+    if (pending != null) return pending;
+    final request = _appendRecommendations();
+    _topUp = request;
     try {
-      final existing = _queue.map((t) => t.id).toSet();
-      final List<Track> more;
-      if (_radioStationId != null) {
-        more = await api.radioNext(_radioStationId!);
-      } else {
-        more = await api.recommendNext(
-          seed.id,
-          session: _sessionPlayed.where((id) => id != seed.id).toList(),
-          skipped: _sessionSkipped.toList(),
-          exclude: [...existing, ..._sessionPlayed],
-        );
-      }
-      final fresh = more.where((t) => !existing.contains(t.id) && !_sessionPlayed.contains(t.id)).toList();
-      if (fresh.isNotEmpty) {
-        _queue.addAll(fresh.take(10));
-        notifyListeners();
-      }
-    } catch (_) {
-      // Autoplay is best effort; the current song keeps playing.
+      await request;
+    } finally {
+      if (identical(_topUp, request)) _topUp = null;
     }
   }
 
+  Future<void> _appendRecommendations() async {
+    final service = recommendations;
+    final seed = _radioSeed ?? (_queue.isNotEmpty ? _queue.last : currentTrack);
+    if (service == null || seed == null || (jam?.inJam ?? false)) return;
+    final generation = _queueGeneration;
+    try {
+      final existing = _queue.map((t) => t.id).toSet();
+      final more = await service.recommend(
+        seed: seed,
+        excludeIds: {...existing, ..._sessionPlayed},
+        mode: _radioLabel == null ? RecommendationMode.personalized : RecommendationMode.radio,
+        offlineOnly: _queueOfflineOnly,
+        limit: 10,
+      );
+      if (_disposed || generation != _queueGeneration || (jam?.inJam ?? false)) return;
+      final fresh = more.where((t) => !existing.contains(t.id) && !_sessionPlayed.contains(t.id)).toList();
+      if (fresh.isNotEmpty) {
+        _queue.addAll(fresh.take(10).map((t) => t.asRecommendation()));
+        notifyListeners();
+      }
+    } catch (_) {
+      // Local autoplay is best effort; the current song keeps playing.
+    }
+  }
+
+  @override
+  void dispose() {
+    _closePlay();
+    _disposed = true;
+    _loadGen++;
+    _queueGeneration++;
+    _jamSync++;
+    _sleepTimer?.cancel();
+    _checkpointTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    audioHandler.onSkipToNext = null;
+    audioHandler.onSkipToPrevious = null;
+    progress.dispose();
+    super.dispose();
+  }
+
   Future<void> _onTrackFinished() async {
+    if (_disposed) return;
+    final generation = _loadGen;
     _endedNaturally = true;
+    _closePlay(completed: true);
     final j = jam;
     if (j != null && j.inJam) {
       // In a Jam the server decides what plays next.
@@ -795,9 +887,12 @@ class PlayerProvider extends ChangeNotifier {
     }
     if (_repeat == PlaybackRepeatMode.one) {
       await seek(Duration.zero);
+      if (_disposed || generation != _loadGen) return;
+      final track = currentTrack;
+      if (track != null) _startListening(track);
       await audioHandler.play();
       return;
     }
-    await next();
+    if (!_disposed && generation == _loadGen) await next();
   }
 }

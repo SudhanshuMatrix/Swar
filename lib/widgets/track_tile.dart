@@ -16,6 +16,7 @@ class TrackTile extends StatelessWidget {
 
   /// Shows a download button before [trailing].
   final bool showDownload;
+  final bool localOnlyArtwork;
 
   const TrackTile({
     super.key,
@@ -23,6 +24,7 @@ class TrackTile extends StatelessWidget {
     required this.onTap,
     this.trailing,
     this.showDownload = true,
+    this.localOnlyArtwork = true,
   });
 
   String _fmt(Duration d) {
@@ -53,7 +55,7 @@ class TrackTile extends StatelessWidget {
                 Stack(
                   alignment: Alignment.center,
                   children: [
-                    Artwork(url: track.thumbnailUrl, size: 48),
+                    Artwork(url: localOnlyArtwork ? '' : track.artworkUrl, size: 48),
                     if (isCurrent)
                       Container(
                         width: 48,

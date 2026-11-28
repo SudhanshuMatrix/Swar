@@ -178,6 +178,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
                 (context, i) {
                   final t = _tracks[i];
                   return TrackTile(
+                    localOnlyArtwork: false,
                     track: t,
                     onTap: () => t.playable ? _play(i) : null,
                     trailing: TrackMenu(track: t),

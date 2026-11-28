@@ -142,6 +142,7 @@ class _DeepSearchScreenState extends State<DeepSearchScreen> {
               itemBuilder: (context, i) {
                 final t = _results[i];
                 return TrackTile(
+                  localOnlyArtwork: false,
                   track: t,
                   onTap: () {
                     if (!t.playable) {

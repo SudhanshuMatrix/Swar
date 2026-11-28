@@ -18,6 +18,9 @@ sub() { perl -pi -e "$1" "$2"; }
 if has android; then
   M=android/app/src/main/AndroidManifest.xml
   sub 's/android:label="sonivo"/android:label="Swar"/' "$M"
+  # Hive listening history and local preferences must not enter Android cloud
+  # backups or automatic device-to-device transfer. Also covers generated apps.
+  python3 scripts/configure_android_privacy.py android/app/src/main
   # Network (release builds get no INTERNET permission by default), then
   # background playback and the media notification (audio_service).
   # keep.xml (copied with the icons below) stops release builds stripping

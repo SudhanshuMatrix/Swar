@@ -3,30 +3,22 @@ import 'package:provider/provider.dart';
 
 import '../core/app_icons.dart';
 import '../core/theme.dart';
-import '../services/app_settings.dart';
 import '../services/ytdlp/device_ytdlp.dart';
 
-/// Library settings for next-song preparation and yt-dlp on this device.
+/// Local recommendation privacy and yt-dlp on this device.
 class PlaybackSettingsTiles extends StatelessWidget {
   const PlaybackSettingsTiles({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final settings = context.watch<AppSettings>();
     const secondary = TextStyle(color: SonivoColors.textSecondary);
     return Column(
       children: [
-        SwitchListTile(
-          title: const Text('Prepare the next song', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: const Text('Gets the next song ready while this one plays, so it starts at once.', style: secondary),
-          value: settings.prefetchEnabled,
-          onChanged: settings.setPrefetchEnabled,
-        ),
-        SwitchListTile(
-          title: const Text('Data saver', style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: const Text('Prepares one song ahead instead of two, and skips cover art.', style: secondary),
-          value: settings.dataSaver,
-          onChanged: settings.prefetchEnabled ? settings.setDataSaver : null,
+        const ListTile(
+          title: Text('Recommendations stay on this device', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text('Listening history, likes, skips and recommendations are stored locally. '
+              'Songs load when played; searches and online playback still contact their providers. '
+              'Jam shares the songs and controls you choose to share.', style: secondary),
         ),
         if (DeviceYtDlp.supported) const _YtDlpTile(),
       ],

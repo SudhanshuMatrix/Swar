@@ -12,6 +12,15 @@ release notes.
 
 ## [Unreleased]
 
+### Added
+
+- Personalized Home picks, favorites rediscovery, unheard-song discovery, song/artist radio, autoplay and search reranking computed entirely on-device from locally known music metadata.
+- Local listening events, decayed preferences, dislikes, bounded Hive caches and a downloaded-only recommendation/playback mode.
+
+### Privacy
+
+- Removed client listening-history uploads, remote recommendation/radio requests, download-activity reporting and background audio prewarming. Personal selections do not fetch cover art automatically. Explicit searches, online playback and intentionally shared Jam controls still use the network.
+
 ### Fixed
 
 - Search can still find songs on Android and desktop when the hosted Swar server is temporarily unreachable.

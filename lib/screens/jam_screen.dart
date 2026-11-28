@@ -694,7 +694,7 @@ class _NowPlayingPanel extends StatelessWidget {
       title: 'Now playing',
       child: Row(
         children: [
-          Artwork(url: t?.thumbnailUrl ?? '', size: 96, radius: Gaps.radius),
+          Artwork(url: t?.artworkUrl ?? '', size: 96, radius: Gaps.radius),
           const SizedBox(width: Gaps.lg),
           Expanded(
             child: Column(
@@ -820,7 +820,7 @@ class _QueueRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: Gaps.sm, vertical: Gaps.sm),
           child: Row(
             children: [
-              Artwork(url: t.thumbnailUrl, size: 44),
+              Artwork(url: t.artworkUrl, size: 44),
               const SizedBox(width: Gaps.md),
               Expanded(
                 child: Column(

@@ -168,6 +168,10 @@ class DirectCatalog {
       title: _text(item['title']),
       artist: artist,
       album: _text(info['album']),
+      genre: _text(info['genre'] ?? item['genre']),
+      language: _text(item['language']),
+      year: int.tryParse(_str(item['year'])),
+      popularity: int.tryParse(_str(item['play_count'])),
       thumbnailUrl: _saavnImage(item['image']),
       duration: Duration(seconds: _int(info['duration'])),
       downloadable: downloads &&

@@ -1,8 +1,18 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../core/app_icons.dart';
 import '../core/theme.dart';
+import '../models/track.dart';
+import '../services/download_service.dart';
+
+/// Downloaded audio and local recommendations must not trigger cover requests.
+String playbackArtworkUrl(BuildContext context, Track track) {
+  final downloads = context.watch<DownloadService?>();
+  if (downloads?.localFileFor(track.id) != null) return '';
+  return track.artworkUrl;
+}
 
 /// Rounded cover art with a branded placeholder while it loads or when a
 /// track has no image.

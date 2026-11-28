@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../core/app_icons.dart';
 import '../models/track.dart';
+import '../recommendations/recommendation_service.dart';
 import '../state/library_provider.dart';
 import '../state/player_provider.dart';
 import 'artist_link.dart';
@@ -58,6 +59,8 @@ class TrackMenu extends StatelessWidget {
     final player = context.read<PlayerProvider>();
     final library = context.watch<LibraryProvider>();
     final liked = library.isLiked(track.id);
+    final recommendations = context.watch<RecommendationService?>();
+    final disliked = recommendations?.isDisliked(track.id) ?? false;
     return PopupMenuButton<String>(
       tooltip: 'More',
       icon: const Icon(PhosphorIconsRegular.dotsThree),
@@ -73,10 +76,14 @@ class TrackMenu extends StatelessWidget {
             library.toggleLiked(track);
           case 'radio':
             player.startRadio(track);
+          case 'artist_radio':
+            player.startRadio(track, kind: 'artist');
           case 'jam':
             addToJam(context, track);
           case 'artist':
             openArtistByName(context, track.artist);
+          case 'dislike':
+            recommendations?.setDisliked(track, !disliked);
         }
       },
       itemBuilder: (_) => [
@@ -86,6 +93,11 @@ class TrackMenu extends StatelessWidget {
         if (showLike)
           _item('like', liked ? PhosphorIconsFill.heart : PhosphorIconsRegular.heart, liked ? 'Unlike' : 'Like'),
         if (showRadio) _item('radio', PhosphorIconsRegular.radio, 'Start radio'),
+        if (showRadio && track.artist.isNotEmpty)
+          _item('artist_radio', PhosphorIconsRegular.radio, 'Start artist radio'),
+        if (recommendations != null)
+          _item('dislike', PhosphorIconsRegular.x,
+              disliked ? 'Allow in recommendations' : 'Don\'t recommend this song'),
         _item('jam', PhosphorIconsRegular.usersThree, 'Add to Jam'),
         if (track.artist.isNotEmpty && !track.isDeepSearchResult)
           _item('artist', PhosphorIconsRegular.user, 'Go to artist'),

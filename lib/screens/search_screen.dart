@@ -10,6 +10,7 @@ import '../core/theme.dart';
 import '../models/online_artist.dart';
 import '../models/online_playlist.dart';
 import '../models/track.dart';
+import '../recommendations/recommendation_service.dart';
 import '../services/api_service.dart';
 import '../state/library_provider.dart';
 import '../state/player_provider.dart';
@@ -102,8 +103,10 @@ class _SearchScreenState extends State<SearchScreen> {
 
     final cached = api.cachedSearchAll(trimmed);
     if (cached != null) {
+      final songs = await _rankRetrieved(cached.songs);
+      if (!mounted || id != _searchId) return;
       setState(() {
-        _results = cached.songs;
+        _results = songs;
         _playlists = cached.playlists;
         _artists = cached.artists;
         _searched = true;
@@ -126,9 +129,10 @@ class _SearchScreenState extends State<SearchScreen> {
     });
     try {
       final res = await api.searchAll(trimmed);
+      final songs = await _rankRetrieved(res.songs);
       if (!mounted || id != _searchId) return;
       setState(() {
-        _results = res.songs;
+        _results = songs;
         _playlists = res.playlists;
         _artists = res.artists;
         _searched = true;
@@ -178,14 +182,21 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _loadSuggestions(String q, int id) async {
     try {
       final results = await context.read<ApiService>().searchAll(q);
+      final songs = await _rankRetrieved(results.songs);
       if (!mounted || id != _suggestId) return;
       setState(() {
-        _suggestSongs = results.songs;
+        _suggestSongs = songs;
         _suggestArtists = results.artists;
       });
     } catch (_) {
       // The user can still explicitly submit or retry the search.
     }
+  }
+
+  Future<List<Track>> _rankRetrieved(List<Track> songs) {
+    if (!mounted) return Future.value(songs);
+    final local = context.read<RecommendationService?>();
+    return local?.rerankSearch(songs) ?? Future.value(songs);
   }
 
   Widget _buildSuggestions(double side) {
@@ -228,7 +239,7 @@ class _SearchScreenState extends State<SearchScreen> {
         for (final t in _suggestSongs.take(5))
           ListTile(
             contentPadding: pad,
-            leading: Artwork(url: t.thumbnailUrl, size: 40),
+            leading: Artwork(url: t.artworkUrl, size: 40),
             title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: Text(t.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
             onTap: () {
@@ -340,6 +351,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             final i = _hasExtras ? index - 1 : index;
                             final t = _results[i];
                             return TrackTile(
+                              localOnlyArtwork: false,
                               track: t,
                               onTap: () => player.playQueue(_results, i),
                               trailing: TrackMenu(track: t),
